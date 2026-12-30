@@ -1,0 +1,15 @@
+{
+  "appId": "com.bornilai.app",
+  "appName": "Bornil AI",
+  "webDir": "dist",
+  "server": {
+    "url": "https://ais-pre-as4pe4uxnovh2x2atil6g2-1058216801487.asia-east1.run.app",
+    "androidScheme": "https",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  }
+}

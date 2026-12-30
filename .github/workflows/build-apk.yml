@@ -1,0 +1,133 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      app_url:
+        description: "Optional server URL to wrap inside the APK (leave blank for default hosted URL)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    name: Build Bornil AI APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install web dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Build web app
+        run: npm run build
+
+      - name: Optionally override server URL in capacitor.config.json
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.app_url != '' }}
+        env:
+          CUSTOM_APP_URL: ${{ inputs.app_url }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const url = (process.env.CUSTOM_APP_URL || "").trim();
+            if (!/^https?:\/\//i.test(url)) {
+              throw new Error("app_url must start with http:// or https://");
+            }
+            const cfg = JSON.parse(fs.readFileSync("capacitor.config.json", "utf8"));
+            cfg.server = cfg.server || {};
+            cfg.server.url = url;
+            fs.writeFileSync("capacitor.config.json", JSON.stringify(cfg, null, 2) + "\n");
+          '
+
+      - name: Install Capacitor CLI and Android platform
+        run: npm install --no-save --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+
+      - name: Add and sync Android platform
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Configure Android permissions and app icons
+        run: |
+          node -e '
+            const fs = require("fs");
+            const manifestPath = "android/app/src/main/AndroidManifest.xml";
+            let text = fs.readFileSync(manifestPath, "utf8");
+            const perms = [
+              "android.permission.INTERNET",
+              "android.permission.RECORD_AUDIO",
+              "android.permission.MODIFY_AUDIO_SETTINGS",
+              "android.permission.CAMERA",
+            ];
+            const missing = perms
+              .filter((p) => !text.includes(p))
+              .map((p) => `    <uses-permission android:name="${p}" />`);
+            if (missing.length > 0) {
+              text = text.replace("</manifest>", `\n${missing.join("\n")}\n</manifest>`);
+            }
+            if (!text.includes("android:usesCleartextTraffic=")) {
+              text = text.replace("<application", `<application android:usesCleartextTraffic="true"`);
+            }
+            fs.writeFileSync(manifestPath, text, "utf8");
+          '
+
+          IMG_TOOL=""
+          if command -v magick >/dev/null 2>&1; then
+            IMG_TOOL="magick"
+          elif command -v convert >/dev/null 2>&1; then
+            IMG_TOOL="convert"
+          fi
+          if [ -f "public/pwa-512x512.png" ] && [ -n "$IMG_TOOL" ]; then
+            for spec in "mipmap-mdpi:48" "mipmap-hdpi:72" "mipmap-xhdpi:96" "mipmap-xxhdpi:144" "mipmap-xxxhdpi:192"; do
+              dir="${spec%%:*}"
+              sz="${spec##*:}"
+              target="android/app/src/main/res/${dir}"
+              if [ -d "$target" ]; then
+                "$IMG_TOOL" "public/pwa-512x512.png" -resize "${sz}x${sz}" "$target/ic_launcher.png" || true
+                "$IMG_TOOL" "public/pwa-512x512.png" -resize "${sz}x${sz}" "$target/ic_launcher_round.png" || true
+                "$IMG_TOOL" "public/pwa-512x512.png" -resize "${sz}x${sz}" "$target/ic_launcher_foreground.png" || true
+              fi
+            done
+          fi
+
+      - name: Build Debug APK with Gradle
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Stage APK artifact
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk bornil-ai.apk
+
+      - name: Upload downloadable APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bornil-ai-apk
+          path: bornil-ai.apk
+          retention-days: 30
